@@ -254,3 +254,67 @@ test('back-to-back: a live block (e.g. the 5 pm news) still starts exactly on ti
   const before = ps[ps.indexOf(live) - 1];
   assert.ok(before.end <= at(17, 0), 'nothing runs into the news');
 });
+
+// A show of several seasons, as the library sorts it (season, then episode).
+function seasonsLib(seasons, eps, mins) {
+  const items = {};
+  for (let s = 1; s <= seasons; s++) for (let e = 1; e <= eps; e++) {
+    const id = `S${s}E${e}`;
+    items[id] = { id, show: 'X', showKey: 'X', season: s, episode: e, kind: 'episode', title: id, duration: mins * 60 };
+  }
+  return { items, resolve: (src) => (src.key === 'X' ? Object.values(items) : []) };
+}
+const titlesFrom = (s, ch, t, n) => s.stateOf(ch).programs.filter((p) => p.type === 'program' && p.end > t).slice(0, n).map((p) => p.title);
+
+test('editing an in-order channel does not skip the episodes it had planned', () => {
+  for (const order of ['sequential', 'ordered']) {
+    const s = new Scheduler(null, seasonsLib(3, 20, 22), seeded());
+    const ch = { id: 'c', sources: [{ type: 'show', key: 'X' }], order, align: 30 };
+    s.ensure([ch], T0);
+    const t1 = T0 + 3600e3;
+    const before = titlesFrom(s, ch, t1, 4); // what's on, then the next three
+    s.rebuild(ch, t1);
+    assert.deepStrictEqual(titlesFrom(s, ch, t1, 4), before, order);
+  }
+});
+
+test('a time block in order keeps its place after a rebuild', () => {
+  const lib = seasonsLib(2, 30, 25);
+  const s = new Scheduler(null, lib, seeded());
+  const ch = { id: 'c', sources: [], order: 'sequential', align: 30,
+    blocks: [{ id: 'b1', name: 'Nightly', days: [0, 1, 2, 3, 4, 5, 6], start: '20:00', end: '22:00', order: 'sequential', sources: [{ type: 'show', key: 'X' }] }] };
+  s.ensure([ch], T0);
+  const firstNight = s.stateOf(ch).programs.filter((p) => p.bid === 'b1').map((p) => p.title);
+  assert.deepStrictEqual(firstNight.slice(0, 4), ['S1E1', 'S1E2', 'S1E3', 'S1E4']);
+  s.rebuild(ch, T0 + 3600e3); // before the block airs
+  const after = s.stateOf(ch).programs.filter((p) => p.bid === 'b1').map((p) => p.title);
+  assert.deepStrictEqual(after.slice(0, 4), ['S1E1', 'S1E2', 'S1E3', 'S1E4']);
+});
+
+test('"pause while off" comes back on the same episode at the same minute', () => {
+  const s = new Scheduler(null, seasonsLib(2, 10, 22), seeded());
+  const paused = { id: 'p', sources: [{ type: 'show', key: 'X' }], order: 'sequential', align: 30, pauseOff: true };
+  const live = { id: 'l', sources: [{ type: 'show', key: 'X' }], order: 'sequential', align: 30 };
+  s.ensure([paused, live], T0);
+  const off = T0 + 45 * 60e3;                       // HomeCable closed here...
+  const was = s.at(paused, off);
+  const on = off + 3 * 24 * 3600e3 + 17 * 60e3;     // ...and opened three days later
+  assert.strictEqual(s.pauseFor([paused, live], off, on), true);
+  s.ensure([paused, live], on);
+  const now = s.at(paused, on);
+  assert.strictEqual(now.entry.title, was.entry.title);
+  assert.ok(Math.abs(now.offset - was.offset) < 1, `offset ${now.offset} vs ${was.offset}`);
+  // and the episodes after it follow on in order
+  const ep = (t) => Number(t.slice(3)) + (t[1] === '2' ? 10 : 0);
+  const next = titlesFrom(s, paused, on, 4).map(ep);
+  for (let i = 1; i < next.length; i++) assert.strictEqual(next[i], next[i - 1] + 1, next.join());
+  // a normal channel kept airing while it was off
+  assert.ok(!s.stateOf(live).programs.some((p) => p.start > off && p.start < on && p.title === was.entry.title && p.start === now.entry.start));
+});
+
+test('pauseFor does nothing without a last-on time', () => {
+  const s = new Scheduler(null, seasonsLib(1, 5, 22), seeded());
+  const ch = { id: 'p', sources: [{ type: 'show', key: 'X' }], order: 'sequential', align: 30, pauseOff: true };
+  s.ensure([ch], T0);
+  assert.strictEqual(s.pauseFor([ch], undefined, T0 + 3600e3), false);
+});

@@ -123,6 +123,8 @@ function normalizeChannel(c) {
     color: c.color || PALETTE[channels.length % PALETTE.length],
     order: ['shuffle', 'sequential', 'ordered', 'random'].includes(c.order) ? c.order : 'sequential',
     align: [0, 15, 30, 60].includes(+c.align) ? +c.align : 30,
+    // Pause while HomeCable is off: comes back on the same episode, same minute.
+    pauseOff: !!c.pauseOff,
     sources: Array.isArray(c.sources) ? c.sources : [],
     // Things taken off the channel by hand in the Manager ("show:<key>" / "item:<id>").
     exclude: Array.isArray(c.exclude) ? c.exclude.filter((x) => /^(show|item):./.test(String(x))).slice(0, 500) : [],
@@ -2839,6 +2841,8 @@ app.whenReady().then(async () => {
   if (settings.updateEvery === 'start') { settings.updateEvery = '24h'; saveSettings(); } // the start-up window does that now
   lib = new Library(store);
   sched = new Scheduler(store, lib);
+  // "Pause while off" channels pick up where they were when HomeCable last ran.
+  try { sched.pauseFor(channels, (store.read('alive', null) || {}).at, Date.now()); } catch (e) { log('pause', e.stack); }
   profiles = new Profiles(store);
   const thumbDir = path.join(app.getPath('userData'), 'thumbs');
   fs.mkdirSync(thumbDir, { recursive: true });
@@ -2980,6 +2984,16 @@ app.whenReady().then(async () => {
   }, 30 * 60e3);
   // Keep every channel's timeline topped up.
   setInterval(() => { try { sched.ensure(channels); } catch (e) { log('ensure', e.stack); } }, 10 * 60e3);
+  // Note that HomeCable is on (for "pause while off" channels). A long silence between
+  // beats means the PC was asleep: those channels don't move on for that either.
+  let lastBeat = Date.now();
+  store.write('alive', { at: lastBeat });
+  setInterval(() => {
+    const n = Date.now();
+    if (n - lastBeat > 3 * 60e3) { try { if (sched.pauseFor(channels, lastBeat, n)) send('schedule-changed'); } catch (e) { log('pause', e.stack); } }
+    lastBeat = n;
+    try { store.write('alive', { at: n }); } catch {}
+  }, 30e3);
   // First start after an update: say so, warmly — people should KNOW the
   // delete-and-reinstall they half-saw was the update doing its job.
   if (settings.lastRunVersion && updater.newerThan(app.getVersion(), settings.lastRunVersion)) {
@@ -3000,4 +3014,4 @@ app.whenReady().then(async () => {
 });
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
-app.on('window-all-closed', async () => { if (casting) await Promise.race([stopCasting('quit'), new Promise((r) => setTimeout(r, 2500))]); media?.stopStreams(); lib?.close(); search?.killNow(); if (torrents?.child) await Promise.race([torrents.close(), new Promise((r) => setTimeout(r, 2000))]); if (sched) store.write('schedule', sched.state); app.quit(); });
+app.on('window-all-closed', async () => { if (casting) await Promise.race([stopCasting('quit'), new Promise((r) => setTimeout(r, 2500))]); media?.stopStreams(); lib?.close(); search?.killNow(); if (torrents?.child) await Promise.race([torrents.close(), new Promise((r) => setTimeout(r, 2000))]); if (sched) { try { store.write('alive', { at: Date.now() }); } catch {} store.write('schedule', sched.state); } app.quit(); });

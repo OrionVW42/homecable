@@ -156,6 +156,10 @@ export function ChannelEditor({ channel, onSave, onDelete, onClose }) {
         <div class="row" style="margin-top:14px;flex-wrap:wrap">
           <div class="seg">${Object.entries(ORDER_LABEL).map(([k, l]) => html`<button class=${c.order === k ? 'on' : ''} onClick=${() => set({ order: k })}>${l}</button>`)}</div>
         </div>
+        <div class="row" style="margin-top:12px;gap:12px;align-items:center" title="Turned on: closing HomeCable (or the PC going to sleep) pauses this channel, and it comes back on the same episode at the same minute. Turned off: like real TV, it keeps airing while you are away.">
+          <button class=${'toggle' + (c.pauseOff ? ' on' : '')} onClick=${() => set({ pauseOff: !c.pauseOff })}></button>
+          <span><b>⏸ Pause while HomeCable is off</b> <span class="muted small">— comes back on the same episode, at the same minute. Good for watching a show season by season.</span></span>
+        </div>
         <div class="row" style="margin-top:12px;flex-wrap:wrap">
           <span class="muted small">Start programs on</span>
           <div class="seg">${[[30, ':00 and :30'], [60, 'the hour'], [15, 'quarter hours'], [0, 'back-to-back']].map(([k, l]) => html`<button class=${c.align === k ? 'on' : ''} onClick=${() => set({ align: k })}>${l}</button>`)}</div>

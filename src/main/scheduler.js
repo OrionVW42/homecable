@@ -324,6 +324,7 @@ class Scheduler {
         p.commit(pick);
         const e = entryFor(pick, t);
         e.block = inBlock.block.name || null;
+        if (inBlock.block.id) e.bid = inBlock.block.id;
         out.push(e);
         t = pad(afterShow(e.end));
         continue;
@@ -368,13 +369,69 @@ class Scheduler {
     if (ch.ondemand) return;
     const st = this.stateOf(ch);
     const cur = st.programs.find((p) => p.start <= now && now < p.end);
-    st.programs = st.programs.filter((p) => p.end <= now);
     // Only a real show in progress keeps playing; placeholders (off air, "up next",
     // breaks, live slots) are re-planned right away so changes take effect now.
-    if (cur && cur.type === 'program' && this.lib.items[cur.itemId]) { st.programs.push(cur); st.until = cur.end; }
+    const keepCur = !!(cur && cur.type === 'program' && this.lib.items[cur.itemId]);
+    // The plan runs a day ahead and the episode cursors moved with it: put them back
+    // to the first episode thrown away, or an in-order channel skips a day of episodes.
+    this.rewind(ch, st, st.programs.filter((p) => p.end > now && !(keepCur && p === cur)));
+    st.programs = st.programs.filter((p) => p.end <= now);
+    if (keepCur) { st.programs.push(cur); st.until = cur.end; }
     else st.until = now;
     this.extend(ch, now, now + HORIZON + HOUR);
     this.save();
+  }
+
+  // Undo the cursor moves of planned programs that are being thrown away (unaired).
+  // In-order pools only: a shuffle bag has no "next" to lose.
+  rewind(ch, st, dropped) {
+    const first = new Map();
+    for (const p of dropped) {
+      if (p.type !== 'program' || !p.itemId) continue;
+      const it = this.lib.items[p.itemId];
+      if (!it) continue;
+      let blk = null;
+      if (p.bid || p.block) {
+        blk = (ch.blocks || []).find((b) => (p.bid ? b.id === p.bid : (b.name || null) === p.block));
+        if (!blk) continue; // that block is gone
+      }
+      const order = (blk ? blk.order : ch.order) || 'sequential';
+      if (order !== 'sequential' && order !== 'ordered') continue;
+      const key = blk ? 'b:' + blk.id : 'main';
+      const g = order === 'sequential' ? groupOf(it) : '';
+      if (!first.has(key + '|' + g)) first.set(key + '|' + g, { key, g, order, blk, id: it.id });
+    }
+    for (const f of first.values()) {
+      const cur = st.cursors[f.key];
+      if (!cur) continue;
+      const pool = poolItems(this.lib, f.blk ? f.blk.sources : ch.sources, ch.exclude);
+      const list = f.order === 'sequential' ? pool.filter((it) => groupOf(it) === f.g) : pool;
+      const i = list.findIndex((it) => it.id === f.id);
+      if (i < 0) continue;
+      const prev = list[(i - 1 + list.length) % list.length].id; // the one before it (wrapping round)
+      if (f.order === 'sequential') { cur.last = cur.last || {}; cur.last[f.g] = prev; } else cur.last = prev;
+    }
+  }
+
+  // "Pause while HomeCable is off" channels: time with HomeCable closed (or the PC
+  // asleep) doesn't count. The timeline slides forward by the time away, so the same
+  // episode is on at the same minute as when it stopped; the rest is re-planned
+  // from there (time blocks and :00/:30 starts line up again).
+  pauseFor(channels, from, to) {
+    const gap = to - from;
+    if (!(from > 0) || !(gap > 0)) return false;
+    let changed = false;
+    for (const ch of channels) {
+      if (!ch.pauseOff || ch.iptv || ch.ondemand) continue;
+      const st = this.state[ch.id];
+      if (!st || !st.programs.length) continue;
+      for (const p of st.programs) { p.start += gap; p.end += gap; }
+      st.until += gap;
+      this.rebuild(ch, to);
+      changed = true;
+    }
+    if (changed) this.save();
+    return changed;
   }
 
   // After a rescan: replan channels whose upcoming items vanished, and channels
